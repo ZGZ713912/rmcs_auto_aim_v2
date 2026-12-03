@@ -10,7 +10,29 @@ add_compile_options(-Wall -Wextra -Wpedantic -O3)
 ## 依赖查找
 find_package(yaml-cpp REQUIRED)
 find_package(OpenCV REQUIRED)
-find_package(OpenVINO REQUIRED)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set(_default_detector_backend QNN)
+else()
+    set(_default_detector_backend OPENVINO)
+endif()
+set(RMCS_AUTO_AIM_BACKEND "${_default_detector_backend}" CACHE STRING "Detector backend: OPENVINO or QNN")
+set_property(CACHE RMCS_AUTO_AIM_BACKEND PROPERTY STRINGS OPENVINO QNN)
+if(RMCS_AUTO_AIM_BACKEND STREQUAL "OPENVINO")
+    find_package(OpenVINO REQUIRED)
+    set(DETECTOR_RUNTIME openvino::runtime)
+elseif(RMCS_AUTO_AIM_BACKEND STREQUAL "QNN")
+    find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h
+        HINTS "${ONNXRUNTIME_ROOT}/include" /opt/onnxruntime-qnn/include REQUIRED)
+    find_library(ONNXRUNTIME_LIBRARY onnxruntime
+        HINTS "${ONNXRUNTIME_ROOT}/lib" /opt/onnxruntime-qnn/lib REQUIRED)
+    add_library(rmcs_onnxruntime SHARED IMPORTED)
+    set_target_properties(rmcs_onnxruntime PROPERTIES
+        IMPORTED_LOCATION "${ONNXRUNTIME_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${ONNXRUNTIME_INCLUDE_DIR}")
+    set(DETECTOR_RUNTIME rmcs_onnxruntime)
+else()
+    message(FATAL_ERROR "Unknown RMCS_AUTO_AIM_BACKEND: ${RMCS_AUTO_AIM_BACKEND}")
+endif()
 
 ## mvs-usb3-core 是海康 MVS 的 usb3-only 版本，find.cmake 由 Dockerfile 生成
 if(CMAKE_SYSROOT)
@@ -64,6 +86,11 @@ file(GLOB_RECURSE AUTO_AIM_MODULE
     ${PROJECT_SOURCE_DIR}/src/module/*.cpp
     ${PROJECT_SOURCE_DIR}/src/module/*.cc
 )
+if(RMCS_AUTO_AIM_BACKEND STREQUAL "QNN")
+    list(REMOVE_ITEM AUTO_AIM_MODULE "${PROJECT_SOURCE_DIR}/src/module/detector/armor_detection.cpp")
+else()
+    list(REMOVE_ITEM AUTO_AIM_MODULE "${PROJECT_SOURCE_DIR}/src/module/detector/armor_detection_qnn.cpp")
+endif()
 
 ## 基础设施: utility
 add_library(
@@ -111,6 +138,9 @@ target_link_libraries(
     PUBLIC
     ${PROJECT_NAME}_utility
 )
+if(RMCS_AUTO_AIM_BACKEND STREQUAL "QNN")
+    target_compile_definitions(${PROJECT_NAME}_kernel PRIVATE RMCS_AUTO_AIM_QNN=1)
+endif()
 
 add_library(
     ${PROJECT_NAME}_module SHARED
@@ -125,7 +155,7 @@ target_link_libraries(
     ${PROJECT_NAME}_module
     PUBLIC
     ${PROJECT_NAME}_utility
-    openvino::runtime
+    ${DETECTOR_RUNTIME}
 )
 
 ## 组件构建: component
@@ -163,6 +193,20 @@ install(
     DESTINATION
     lib/
 )
+if(RMCS_AUTO_AIM_BACKEND STREQUAL "QNN")
+    # Preserve the shared config; only the installed ARM64 profile selects QNN.
+    add_executable(qnn_detector_smoke tool/cxx/qnn_detector_smoke.cpp)
+    target_link_libraries(qnn_detector_smoke PRIVATE ${PROJECT_NAME}_module)
+    install(TARGETS qnn_detector_smoke DESTINATION lib/${PROJECT_NAME})
+    install(FILES config/detector-qnn.yaml DESTINATION share/${PROJECT_NAME})
+    if(NOT RMCS_QNN_MODEL OR NOT EXISTS "${RMCS_QNN_MODEL}")
+        message(FATAL_ERROR "QNN build requires -DRMCS_QNN_MODEL=/path/to/shenzhen-0526-htp.w8a16.onnx")
+    endif()
+    install(FILES "${RMCS_QNN_MODEL}" DESTINATION share/${PROJECT_NAME})
+    get_filename_component(_ort_lib_dir "${ONNXRUNTIME_LIBRARY}" DIRECTORY)
+    install(DIRECTORY "${_ort_lib_dir}/" DESTINATION lib
+        FILES_MATCHING PATTERN "libonnxruntime*.so*")
+endif()
 install(
     DIRECTORY
     config/
@@ -177,7 +221,7 @@ pluginlib_export_plugin_description_file(
 )
 
 find_package(ament_cmake REQUIRED)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND RMCS_AUTO_AIM_BACKEND STREQUAL "OPENVINO")
     add_subdirectory(test)
 endif()
 

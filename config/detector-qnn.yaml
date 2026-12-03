@@ -1,0 +1,12 @@
+# ARM64/Q6A detector overlay. Camera calibration and tracker config stay unchanged.
+model_location: shenzhen-0526-htp.w8a16.onnx
+infer_device: QNN
+qnn_backend_path: libQnnHtp.so
+use_roi_segment: false
+roi_rows: 640
+roi_cols: 640
+input_rows: 640
+input_cols: 640
+min_confidence: 0.5
+score_threshold: 0.7
+nms_threshold: 0.3

@@ -62,6 +62,14 @@ struct AutoAim::Impl {
 
         {
             auto config         = configs["detector"];
+#ifdef RMCS_AUTO_AIM_QNN
+            const auto overlay = YAML::LoadFile(
+                (std::filesystem::path { util::Parameters::share_location() }
+                    / "detector-qnn.yaml").string());
+            for (const auto& entry : overlay) {
+                config[entry.first.as<std::string>()] = entry.second;
+            }
+#endif
             auto model_location = std::filesystem::path { util::Parameters::share_location() }
                 / std::filesystem::path { config["model_location"].as<std::string>() };
             config["model_location"] = model_location.string();
